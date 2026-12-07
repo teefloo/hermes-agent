@@ -95,6 +95,51 @@ def test_completed_occurrence_survives_restart_and_prestamp_rollback(tmp_path, m
     assert len(effect.read_text().splitlines()) == 4
 
 
+def test_due_scan_skips_ledger_for_distant_future_job(monkeypatch):
+    from datetime import UTC, datetime, timedelta
+    from cron import jobs, occurrences
+
+    now = datetime(2026, 12, 7, 0, 0, tzinfo=UTC)
+    job = {
+        'id': 'future', 'name': 'future',
+        'schedule': {'kind': 'interval', 'minutes': 60},
+        'next_run_at': (now + timedelta(days=1)).isoformat(),
+        'enabled': True, 'state': 'scheduled',
+        'repeat': {'times': None, 'completed': 0},
+    }
+    calls = []
+    monkeypatch.setattr(occurrences, 'completed_occurrence',
+                        lambda candidate, instant: calls.append((candidate['id'], instant)) or False)
+    scan = jobs._DueScan(raw_jobs=[dict(job)], now=now)
+
+    assert not jobs._evaluate_due_job(job, scan, run_claim_ttl=300)
+    assert calls == []
+
+
+def test_due_scan_keeps_ledger_check_inside_early_claim_skew(monkeypatch):
+    from datetime import UTC, datetime, timedelta
+    from cron import jobs, occurrences
+    from cron.constants import FIRE_CLAIM_SKEW_SECONDS
+
+    now = datetime(2026, 12, 7, 0, 0, tzinfo=UTC)
+    early_seconds = max(0.1, FIRE_CLAIM_SKEW_SECONDS / 2)
+    slot = (now + timedelta(seconds=early_seconds)).isoformat()
+    job = {
+        'id': 'near-future', 'name': 'near-future',
+        'schedule': {'kind': 'interval', 'minutes': 60},
+        'next_run_at': slot,
+        'enabled': True, 'state': 'scheduled',
+        'repeat': {'times': None, 'completed': 0},
+    }
+    calls = []
+    monkeypatch.setattr(occurrences, 'completed_occurrence',
+                        lambda candidate, instant: calls.append((candidate['id'], instant)) or True)
+    scan = jobs._DueScan(raw_jobs=[dict(job)], now=now)
+
+    assert not jobs._evaluate_due_job(job, scan, run_claim_ttl=300)
+    assert calls == [('near-future', slot)]
+
+
 def test_ledger_migration_and_completion_identity(tmp_path, monkeypatch):
     import sqlite3
     from cron import executions, jobs

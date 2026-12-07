@@ -3207,17 +3207,24 @@ def _evaluate_due_job(job: dict[str, Any], scan: _DueScan, run_claim_ttl: float)
     manual_run = job.get("manual_run_at") == next_run
     from cron.occurrences import completed_occurrence, scheduled_instant
 
+    if kind == "cron" and not manual_run and zone is None and _repair_timezone_shifted_cron(d):
+        return False
+    d.next_run_dt = _rearm_stale_error_recurring(d)
+    # The due scan holds .jobs.lock while checking occurrences in the execution ledger. A slot
+    # outside the provider's early-fire skew cannot have been claimed for that occurrence yet, so
+    # querying SQLite here is redundant work in the shared critical section. Keep the lookup for due
+    # slots and the near-future skew window, where completed-occurrence deduplication still applies.
+    if (
+        not manual_run
+        and _instant_after(d.next_run_dt, now)
+        and d.next_run_dt - now >= timedelta(seconds=FIRE_CLAIM_SKEW_SECONDS)
+    ):
+        return False
     if not manual_run and completed_occurrence(job, next_run):
         new_next = d.recompute_next() if recurring else None
         if new_next:
             scan.persist(job["id"], next_run_at=new_next)
         return False
-    # The offset-repair path exists to rescue jobs that FOLLOW the profile zone across a zone
-    # change. A pinned job's instant legitimately carries its own offset, so repair can only
-    # misfire on it — skip it entirely.
-    if kind == "cron" and not manual_run and zone is None and _repair_timezone_shifted_cron(d):
-        return False
-    d.next_run_dt = _rearm_stale_error_recurring(d)
     if _instant_after(d.next_run_dt, now):
         return False
 
